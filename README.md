@@ -1,4 +1,4 @@
-# ☁️ Pentesting en AWS: Escalada de privilegios IAM (CloudGoat `iam_privesc_by_attachment`)
+# ☁️ AWS Pentesting: IAM Privilege Escalation (CloudGoat `iam_privesc_by_attachment`)
 
 [![AWS](https://img.shields.io/badge/AWS-IAM_·_EC2_·_STS-FF9900?logo=amazonaws&logoColor=white)](https://aws.amazon.com/)
 [![CloudGoat](https://img.shields.io/badge/Rhino-CloudGoat-8B0000)](https://github.com/RhinoSecurityLabs/cloudgoat)
@@ -7,130 +7,130 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 [![Status](https://img.shields.io/badge/Status-Completed-success)]()
 
-> Laboratorio de **pentesting cloud** en un entorno vulnerable desplegado con **CloudGoat** (Rhino Security Labs). Partiendo de las credenciales de un usuario IAM con pocos privilegios, enumeré la cuenta, accedí a una instancia EC2 y usé el **Instance Metadata Service (IMDS)** para obtener credenciales temporales de un rol con **permisos administrativos (`Action: *`, `Resource: *`)**.
+> **Cloud pentesting** lab in a vulnerable environment deployed with **CloudGoat** (Rhino Security Labs). Starting from the credentials of a low-privilege IAM user, I enumerated the account, accessed an EC2 instance and used the **Instance Metadata Service (IMDS)** to obtain temporary credentials for a role with **administrative permissions (`Action: *`, `Resource: *`)**.
 
 ---
 
-## 📋 Tabla de contenidos
+## 📋 Table of contents
 
-- [Escenario](#-escenario)
-- [Cadena de ataque](#️-cadena-de-ataque)
-- [Herramientas](#️-herramientas)
-- [Hallazgos](#-hallazgos)
-- [Recomendaciones de remediación](#️-recomendaciones-de-remediación)
-- [Estructura del repositorio](#-estructura-del-repositorio)
-- [Aprendizajes](#-aprendizajes)
-- [Autora](#-autora)
-
----
-
-## 🎯 Escenario
-
-`iam_privesc_by_attachment` simula un error común: un usuario IAM que *parece* limitado logra acceso privilegiado gracias a un **rol IAM asociado a una instancia EC2**.
-
-CloudGoat despliega con **Terraform** usuarios y roles IAM, políticas, una VPC con subred y gateway, una instancia EC2 y un Security Group restringido a la IP del atacante (*whitelist* `/32`).
+- [Scenario](#-scenario)
+- [Attack chain](#️-attack-chain)
+- [Tools](#️-tools)
+- [Findings](#-findings)
+- [Remediation recommendations](#️-remediation-recommendations)
+- [Repository structure](#-repository-structure)
+- [Lessons learned](#-lessons-learned)
+- [Author](#-author)
 
 ---
 
-## ⚔️ Cadena de ataque
+## 🎯 Scenario
+
+`iam_privesc_by_attachment` simulates a common mistake: an IAM user who *looks* limited gains privileged access thanks to an **IAM role attached to an EC2 instance**.
+
+CloudGoat uses **Terraform** to deploy IAM users and roles, policies, a VPC with a subnet and gateway, an EC2 instance, and a Security Group restricted to the attacker's IP (a `/32` whitelist).
+
+---
+
+## ⚔️ Attack chain
 
 ```mermaid
 flowchart TD
-    A[Credenciales del usuario IAM<br/>con pocos privilegios] --> B[Enumeración IAM<br/>roles · instance profiles · políticas]
-    B --> C[Enumeración EC2<br/>instancia · IP pública · Security Group]
-    C --> D[Acceso SSH a la instancia]
-    D --> E[IMDS: 169.254.169.254<br/>nombre del rol + credenciales STS]
-    E --> F[Perfil 'pwned' en AWS CLI<br/>sts get-caller-identity = assumed-role]
-    F --> G[Política del rol:<br/>Action * · Resource *<br/>= control total de la cuenta]
+    A[Low-privilege IAM<br/>user credentials] --> B[IAM enumeration<br/>roles · instance profiles · policies]
+    B --> C[EC2 enumeration<br/>instance · public IP · Security Group]
+    C --> D[SSH access to the instance]
+    D --> E[IMDS: 169.254.169.254<br/>role name + STS credentials]
+    E --> F['pwned' profile in AWS CLI<br/>sts get-caller-identity = assumed-role]
+    F --> G[Role policy:<br/>Action * · Resource *<br/>= full account control]
 ```
 
-| Fase | Acción | Resultado |
+| Phase | Action | Result |
 |---|---|---|
-| 1. Preparación | `cloudgoat config` + `cloudgoat create iam_privesc_by_attachment` | Infraestructura desplegada con Terraform |
-| 2. Acceso inicial | Perfil de AWS CLI con las credenciales del usuario vulnerable | `sts get-caller-identity` confirma la identidad |
-| 3. Enumeración IAM | `list-roles`, `list-instance-profiles`, `list-attached-user-policies` | Se identifica un rol "débil" y uno "poderoso" |
-| 4. Enumeración EC2 | `describe-instances`, `describe-security-groups` | Instancia activa, SSH permitido solo desde la IP del atacante, salida `0.0.0.0/0` |
-| 5. Acceso a la instancia | `ssh -i <llave>.pem ubuntu@<IP>` | Shell en Ubuntu 22.04 |
-| 6. Robo de credenciales | `curl` al IMDS (`/latest/meta-data/iam/security-credentials/`) | `AccessKeyId`, `SecretAccessKey`, `Token` |
-| 7. Escalada | Perfil `pwned` + `sts get-caller-identity` | Opero como `assumed-role/...` |
-| 8. Impacto | `list-attached-role-policies` + `get-policy-version` | Política con **`"Action": "*"`, `"Resource": "*"`** |
-| 9. Limpieza | `cloudgoat destroy` | Recursos eliminados, sin costos residuales |
+| 1. Setup | `cloudgoat config` + `cloudgoat create iam_privesc_by_attachment` | Infrastructure deployed with Terraform |
+| 2. Initial access | AWS CLI profile with the vulnerable user's credentials | `sts get-caller-identity` confirms the identity |
+| 3. IAM enumeration | `list-roles`, `list-instance-profiles`, `list-attached-user-policies` | A "weak" role and a "powerful" one identified |
+| 4. EC2 enumeration | `describe-instances`, `describe-security-groups` | Active instance, SSH allowed only from the attacker's IP, egress `0.0.0.0/0` |
+| 5. Instance access | `ssh -i <key>.pem ubuntu@<IP>` | Shell on Ubuntu 22.04 |
+| 6. Credential theft | `curl` to IMDS (`/latest/meta-data/iam/security-credentials/`) | `AccessKeyId`, `SecretAccessKey`, `Token` |
+| 7. Escalation | `pwned` profile + `sts get-caller-identity` | Operating as `assumed-role/...` |
+| 8. Impact | `list-attached-role-policies` + `get-policy-version` | Policy with **`"Action": "*"`, `"Resource": "*"`** |
+| 9. Cleanup | `cloudgoat destroy` | Resources removed, no residual costs |
 
-📄 Los comandos paso a paso, con valores genéricos, están en [`docs/comandos.md`](./docs/comandos.md).
+📄 Step-by-step commands, with generic values, are in [`docs/comandos.md`](./docs/comandos.md).
 
 ---
 
-## 🛠️ Herramientas
+## 🛠️ Tools
 
-| Herramienta | Uso |
+| Tool | Use |
 |---|---|
-| **CloudGoat** | Despliegue del escenario vulnerable |
-| **Terraform** | Infraestructura como código (la usa CloudGoat) |
-| **AWS CLI v2** | Enumeración y explotación |
-| **Poetry / Docker** | Dependencias de CloudGoat |
-| **Kali Linux** | Máquina atacante |
+| **CloudGoat** | Deployment of the vulnerable scenario |
+| **Terraform** | Infrastructure as code (used by CloudGoat) |
+| **AWS CLI v2** | Enumeration and exploitation |
+| **Poetry / Docker** | CloudGoat dependencies |
+| **Kali Linux** | Attacker machine |
 
 ---
 
-## 🚨 Hallazgos
+## 🚨 Findings
 
-| # | Hallazgo | Severidad | Impacto |
+| # | Finding | Severity | Impact |
 |---|---|---|---|
-| 1 | Rol de instancia EC2 con política **`*:*`** | 🔴 Crítica | Cualquiera que acceda a la instancia controla toda la cuenta |
-| 2 | **IMDSv1** accesible sin token de sesión | 🟠 Alta | Credenciales del rol obtenibles con un simple `curl` desde la instancia |
-| 3 | Usuario IAM con permisos que permiten moverse hacia el rol privilegiado | 🟠 Alta | Escalada de privilegios desde una identidad "limitada" |
-| 4 | Security Group con **egress `0.0.0.0/0`** | 🟡 Media | Facilita la exfiltración y las shells reversas |
+| 1 | EC2 instance role with a **`*:*`** policy | 🔴 Critical | Anyone who accesses the instance controls the whole account |
+| 2 | **IMDSv1** accessible without a session token | 🟠 High | Role credentials obtainable with a simple `curl` from the instance |
+| 3 | IAM user with permissions that allow pivoting to the privileged role | 🟠 High | Privilege escalation from a "limited" identity |
+| 4 | Security Group with **egress `0.0.0.0/0`** | 🟡 Medium | Facilitates exfiltration and reverse shells |
 
 ---
 
-## 🛡️ Recomendaciones de remediación
+## 🛡️ Remediation recommendations
 
-- **Mínimo privilegio:** prohibir políticas `Action: "*"` / `Resource: "*"` en roles de instancia y otorgar solo las acciones que la carga de trabajo necesita.
-- **Exigir IMDSv2:**
+- **Least privilege:** forbid `Action: "*"` / `Resource: "*"` policies on instance roles and grant only the actions the workload needs.
+- **Require IMDSv2:**
   ```bash
   aws ec2 modify-instance-metadata-options --instance-id <ID> \
       --http-tokens required --http-put-response-hop-limit 1
   ```
-- **Restringir** `iam:PassRole`, `iam:AddRoleToInstanceProfile` e `iam:RemoveRoleFromInstanceProfile` con condiciones sobre el ARN del recurso.
-- **Detección:** CloudTrail + GuardDuty (alerta `InstanceCredentialExfiltration` cuando se usan credenciales de una instancia fuera de AWS).
-- **Revisión periódica con IAM Access Analyzer** y limitar el tráfico de salida de los Security Groups.
+- **Restrict** `iam:PassRole`, `iam:AddRoleToInstanceProfile` and `iam:RemoveRoleFromInstanceProfile` with conditions on the resource ARN.
+- **Detection:** CloudTrail + GuardDuty (the `InstanceCredentialExfiltration` alert fires when instance credentials are used outside AWS).
+- **Periodic review with IAM Access Analyzer** and limiting Security Group egress traffic.
 
 ---
 
-## 📁 Estructura del repositorio
+## 📁 Repository structure
 
 ```
 .
 ├── README.md
 ├── LICENSE
 └── docs/
-    ├── comandos.md               # Paso a paso con AWS CLI (valores genéricos)
-    └── politica-minimo-privilegio.json   # Ejemplo de política acotada para el rol
+    ├── comandos.md                     # Step-by-step with AWS CLI (generic values)
+    └── politica-minimo-privilegio.json # Example scoped policy for the role
 ```
 
 ---
 
-## 💡 Aprendizajes
+## 💡 Lessons learned
 
-- ✅ En la nube, **la identidad es el nuevo perímetro**: un rol mal diseñado vale más que un puerto abierto.
-- ✅ **El IMDS es un objetivo clave** después de comprometer una instancia. IMDSv2 reduce mucho ese riesgo.
-- ✅ **Enumerar antes de explotar:** roles, *instance profiles* y políticas cuentan la historia completa.
-- ✅ **Limpiar siempre el laboratorio** (`cloudgoat destroy`) para no dejar recursos vulnerables ni costos.
+- ✅ In the cloud, **identity is the new perimeter**: a misconfigured role is worth more than an open port.
+- ✅ **IMDS is a key target** after compromising an instance. IMDSv2 greatly reduces that risk.
+- ✅ **Enumerate before exploiting:** roles, *instance profiles* and policies tell the whole story.
+- ✅ **Always clean up the lab** (`cloudgoat destroy`) to leave no vulnerable resources or costs.
 
 ---
 
-## 👩‍💻 Autora
+## 👩‍💻 Author
 
 **Catalina Rebolledo Rojas** · [@Cataliniwis](https://github.com/Cataliniwis)
 
-*Diplomado en Red Team* · 2025
+*Red Team Diploma* · 2025
 
 ---
 
-## 📄 Licencia
+## 📄 License
 
-Este proyecto se distribuye bajo la licencia MIT. Ver [LICENSE](./LICENSE).
+This project is distributed under the MIT License. See [LICENSE](./LICENSE).
 
 ---
 
-> ⚠️ **Disclaimer:** laboratorio académico en una cuenta AWS propia, con un escenario intencionalmente vulnerable. Los IDs de cuenta, las llaves de acceso, los tokens, las direcciones IP y los identificadores de recursos fueron eliminados. **No uses estas técnicas sobre infraestructura sin autorización explícita.**
+> ⚠️ **Disclaimer:** academic lab in my own AWS account, with an intentionally vulnerable scenario. Account IDs, access keys, tokens, IP addresses and resource identifiers were removed. **Do not use these techniques on infrastructure without explicit authorization.**
